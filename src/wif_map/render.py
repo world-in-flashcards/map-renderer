@@ -294,32 +294,30 @@ PANEL_FRAME_CLIP_ALGORITHM_VERSION = 1
 FRAME_RING_ALGORITHM_VERSION = 2
 # **A detail panel draws only the polygon parts of its region's own water**: where the water only touches
 # the region, `region.intersection(water)` holds points and lines, which geopandas would draw as
-# matplotlib's default blue (`#1f77b4`) dots. Applied to the cards `PANEL_OWN_WATER_CARDS` names, whose
+# matplotlib's default blue (`#1f77b4`) dots. Applied to the cards the caller lists (``own_water_cards``), whose
 # keys hold `PANEL_OWN_WATER_VERSION`; any other card whose panel water holds such parts raises
 # (`StrayPanelWater`), so it is listed rather than drawn.
 PANEL_OWN_WATER_VERSION = 1
-PANEL_OWN_WATER_CARDS = frozenset({"BMU.7_1", "BMU.9_1", "MAC"})
 
 
 # **A detail panel's lake edges are drawn as lines only**: where the region's boundary only touches its
 # water, `borders_in_water` holds points, which geopandas would draw as 8 px markers in the highlight
-# edge's dark red (`#7a2318`). Applied to the cards `PANEL_LAKE_EDGE_CARDS` names, whose keys hold
+# edge's dark red (`#7a2318`). Applied to the cards the caller lists (``lake_edge_cards``), whose keys hold
 # `PANEL_LAKE_EDGE_VERSION`; any other card whose panel lake edges hold a point raises
 # (`StrayPanelLakeEdge`), so it is measured and listed.
 PANEL_LAKE_EDGE_VERSION = 1
-PANEL_LAKE_EDGE_CARDS = frozenset({"BMU.7_1", "BMU.9_1", "MAC", "SGP", "MV-25"})
 
 
 class StrayPanelWater(RuntimeError):
-    """A detail panel's own water holds point or line parts on a card `PANEL_OWN_WATER_CARDS` does not list."""
+    """A detail panel's own water holds point or line parts on a card its list does not name."""
 
 
 class StrayPanelLakeEdge(StrayPanelWater):
-    """A detail panel's lake edges hold point parts on a card `PANEL_LAKE_EDGE_CARDS` does not list."""
+    """A detail panel's lake edges hold point parts on a card its list does not name."""
 
 
-def panel_lake_edges(lake_edges, code: str | None):
-    """A detail panel's lake edges (a GeoSeries, or None) as they are drawn: on a card `PANEL_LAKE_EDGE_CARDS` lists,
+def panel_lake_edges(lake_edges, code: str | None, cards=frozenset()):
+    """A detail panel's lake edges (a GeoSeries, or None) as they are drawn: on a card ``cards`` lists,
     their line parts only (None where none is left) - a point part would draw as an 8 px dark-red marker; on any other
     card unchanged, or `StrayPanelLakeEdge` where they hold a point."""
     if lake_edges is None:
@@ -328,9 +326,9 @@ def panel_lake_edges(lake_edges, code: str | None):
                 for g in lake_edges.values if g is not None for p in shapely_get_parts(g))
     if not stray:
         return lake_edges
-    if code not in PANEL_LAKE_EDGE_CARDS:
+    if code not in cards:
         raise StrayPanelLakeEdge(f"{code}: its detail panel's lake edges hold point parts; "
-                                 "measure it and add it to render.PANEL_LAKE_EDGE_CARDS")
+                                 "measure it and add it to the lake-edge list")
 
     def lines(g):
         kept = [p for p in shapely_get_parts(g) if p.geom_type not in ("Point", "MultiPoint") and not p.is_empty]
@@ -341,17 +339,17 @@ def panel_lake_edges(lake_edges, code: str | None):
     return kept if len(kept) else None
 
 
-def panel_own_water(own_water, code: str | None):
-    """A detail panel's own water (a GeoSeries) as it is drawn: on a card `PANEL_OWN_WATER_CARDS` lists, its polygon
+def panel_own_water(own_water, code: str | None, cards=frozenset()):
+    """A detail panel's own water (a GeoSeries) as it is drawn: on a card ``cards`` lists, its polygon
     parts only (None where none is left) - a point or line part would draw as matplotlib's default-blue dot; on any
     other card unchanged, or `StrayPanelWater` where it holds such a part, so it is measured and listed, not drawn."""
     stray = any(p.geom_type not in ("Polygon", "MultiPolygon")
                 for g in own_water.values if g is not None for p in shapely_get_parts(g))
     if not stray:
         return own_water
-    if code not in PANEL_OWN_WATER_CARDS:
+    if code not in cards:
         raise StrayPanelWater(f"{code}: its detail panel's own water holds point or line parts; "
-                              "measure it and add it to render.PANEL_OWN_WATER_CARDS")
+                              "measure it and add it to the own-water list")
     areal = own_water.apply(_areal)
     areal = areal[~areal.is_empty]
     return areal if len(areal) else None
@@ -1992,14 +1990,15 @@ def _draw_detail_panel(
     fig, geometry, context_layers, spec, rect, subject_crs_extent, lakes=None, own_zone=None,
     panel_water=None, overlays=None, border_lines=None, ice_shelves=None, reefs=None,
     panel_rings: bool = False, panel_zoom: "PanelZoom | None" = None, code: str | None = None,
+    own_water_cards=frozenset(), lake_edge_cards=frozenset(),
 ) -> None:
     """Zoomed in: what this actually looks like.
 
     The main map answers "where", and for a small country it answers it at a scale where
     the country is a speck. This answers "what shape".
 
-    ``code`` is the card's, for `PANEL_OWN_WATER_CARDS`: a panel whose own water holds point or line parts draws
-    only its polygons on a card that set lists, and raises on any other.
+    ``code`` is the card's: a panel whose own water holds point or line parts draws only its polygons on a card
+    ``own_water_cards`` lists, and raises on any other; lake edges holding points likewise with ``lake_edge_cards``.
 
     ``panel_zoom``, where the caller gives a card a deeper panel: ``subject_crs_extent`` is already framed
     on its floor, and where it draws Overture the land, the card's own outline and the reefs come from
@@ -2055,9 +2054,9 @@ def _draw_detail_panel(
         own_water = own_water[~own_water.is_empty & ~own_water.isna()]
         own_water = own_water if len(own_water) else None
     if own_water is not None:
-        own_water = panel_own_water(own_water, code)
+        own_water = panel_own_water(own_water, code, own_water_cards)
     lake_edges = borders_in_water(region, water)
-    lake_edges = panel_lake_edges(lake_edges, code)
+    lake_edges = panel_lake_edges(lake_edges, code, lake_edge_cards)
     region = punch(region, water)
     if own_water is not None:
         own_water.plot(ax=ax, facecolor=spec.eez_fill, edgecolor="none",

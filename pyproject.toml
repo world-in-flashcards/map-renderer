@@ -1,6 +1,6 @@
 [project]
 name = "wif-map-renderer"
-version = "0.1.0"
+version = "0.2.0"
 description = "The World in Flashcards Map Renderer: a region's boundaries in, a consistent map image out."
 readme = "README.md"
 license = "MIT"
@@ -11,7 +11,13 @@ dependencies = [
     "matplotlib>=3.11.1",
     "numpy>=2.5.2",
     "pandas>=3.0.5",
+    "pyproj>=3.7.2",
     "shapely>=2.1.2",
+]
+
+[project.optional-dependencies]
+overture = [
+    "duckdb>=1.5.5",
 ]
 
 [project.urls]
@@ -19,6 +25,7 @@ Homepage = "https://github.com/world-in-flashcards/map-renderer"
 
 [dependency-groups]
 dev = [
+    "duckdb>=1.5.5",
     "pytest>=8",
 ]
 
