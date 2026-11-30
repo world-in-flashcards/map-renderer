@@ -1,6 +1,6 @@
 [project]
 name = "wif-map-renderer"
-version = "0.2.0"
+version = "0.3.0"
 description = "The World in Flashcards Map Renderer: a region's boundaries in, a consistent map image out."
 readme = "README.md"
 license = "MIT"

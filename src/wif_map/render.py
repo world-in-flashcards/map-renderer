@@ -292,6 +292,31 @@ PANEL_FRAME_CLIP_ALGORITHM_VERSION = 1
 # scattered region's ring can be far larger than its frame and run off the map, so such a card keeps its
 # frame. The caller switches the rule on per card and keys those maps on `FRAME_RING_ALGORITHM_VERSION`.
 FRAME_RING_ALGORITHM_VERSION = 2
+# **Parts the main map's mark leaves out are ringed** (2026-11-29): on a card the caller lists, the main map rings
+# each group of the region's land too small to read (`renders_too_small`) whose centre neither the detail frame drawn
+# on the map nor the card's ring covers - the parts a frame on one cluster leaves outside it, and the islands of a
+# region so scattered that no single ring is drawn. Parts nearer than `PART_RING_LINK_PX` share a ring, sized as the
+# card's ring is (`marker_radius_px`): its span times `highlight_ring_span_factor`, at least `highlight_ring_px`, and
+# none past `highlight_ring_max_fraction` of the canvas. Drawn on the overlay only; the caller keys the listed maps on
+# `PART_RINGS_ALGORITHM_VERSION`.
+PART_RINGS_ALGORITHM_VERSION = 1
+PART_RING_LINK_PX = 60.0
+# **Growth counts the card's own region** (2026-11-29): `context_target_land_share` measured on the context land
+# alone (the world, the parent's gap and the siblings, never the card's own region) gives the cards of one frame
+# different canvases where their own land is a large share of it - Grenada's St Andrew grown to 445 km, its
+# siblings kept at 68. On a card the caller lists, framed on its country's frame, the growth measures the region too,
+# so every card of the frame meets the target on the same land; the caller keys those maps on
+# `FRAME_GROWTH_ALGORITHM_VERSION`.
+FRAME_GROWTH_ALGORITHM_VERSION = 1
+# **A dendritic added lake is drawn without its sub-pixel arms** (2026-11-29): an Overture reservoir drawn to the
+# pixel (`to_pixel`) keeps arms far narrower than a pixel, and its stroked shore paints them as a dark blot (the Mape
+# Reservoir on Cameroon's cards, Wushantou on Taiwan's). On a card the caller lists, each added lake whose arms
+# narrower than 2 x `LAKE_OPEN_PX` hold at least `LAKE_OPEN_MIN_SHARE` of its drawn area on a canvas is drawn there
+# as its opening at `LAKE_OPEN_PX` (not at all where nothing is left); any other lake as before. The caller keys the
+# listed maps on `LAKE_OPEN_ALGORITHM_VERSION`.
+LAKE_OPEN_ALGORITHM_VERSION = 1
+LAKE_OPEN_PX = 0.5
+LAKE_OPEN_MIN_SHARE = 0.4
 # **A detail panel draws only the polygon parts of its region's own water**: where the water only touches
 # the region, `region.intersection(water)` holds points and lines, which geopandas would draw as
 # matplotlib's default blue (`#1f77b4`) dots. Applied to the cards the caller lists (``own_water_cards``), whose
@@ -2837,6 +2862,51 @@ def water_mask(
 ADDED_WATER_COLUMN = "overture_added"   # the lakes frame's marker on the rows the caller adds
 ADDED_WATER_SIMPLIFY_PX = 0.25          # the shore is simplified to this fraction of a pixel
 ADDED_WATER_MIN_HOLE_PX = 1.0           # an island smaller than this many pixels square is water
+
+
+def lake_opened(geom, metres_per_px: float):
+    """An added lake as `LAKE_OPEN_ALGORITHM_VERSION` draws it on a listed card: its opening at `LAKE_OPEN_PX` where the
+    arms that drops hold at least `LAKE_OPEN_MIN_SHARE` of it (None where nothing is left), else the lake as given."""
+    if geom is None or geom.is_empty or geom.area <= 0:
+        return geom
+    r = LAKE_OPEN_PX * metres_per_px
+    opened = make_valid(make_valid(geom.buffer(-r).buffer(r)).intersection(geom))
+    if (geom.area - opened.area) < LAKE_OPEN_MIN_SHARE * geom.area:
+        return geom
+    polys = [p for p in getattr(opened, "geoms", [opened]) if p.geom_type == "Polygon" and not p.is_empty]
+    if not polys:
+        return None
+    return polys[0] if len(polys) == 1 else MultiPolygon(polys)
+
+
+def part_rings(parts: list, metres_per_px: float, width_px: float, height_px: float, marks: list,
+               spec: "RenderSpec") -> list:
+    """`PART_RINGS_ALGORITHM_VERSION`'s rings: ``[(centre, radius px)]`` for the groups of ``parts`` (the region's
+    land on the canvas, projected) too small to read whose centre no mark in ``marks`` (the drawn frame's or ring's
+    polygon) covers, parts within `PART_RING_LINK_PX` of each other grouped."""
+    parts = [p for p in parts if p is not None and not p.is_empty and p.area > 0]
+    if not parts:
+        return []
+    link = PART_RING_LINK_PX * metres_per_px
+    halo = union_all([p.buffer(link / 2.0) for p in parts])
+    out = []
+    for blob in getattr(halo, "geoms", [halo]):
+        members = [p for p in parts if blob.intersects(p)]
+        if not members:
+            continue
+        group = union_all(members)
+        minx, miny, maxx, maxy = group.bounds
+        centre = ((minx + maxx) / 2.0, (miny + maxy) / 2.0)
+        size = VisibleSize(max(maxx - minx, maxy - miny) / metres_per_px, group.area / metres_per_px ** 2, centre)
+        if not renders_too_small(size, spec):
+            continue
+        if any(m is not None and m.covers(Point(centre)) for m in marks):
+            continue
+        radius = max(spec.highlight_ring_px, size.span_px * spec.highlight_ring_span_factor)
+        if radius > spec.highlight_ring_max_fraction * min(width_px, height_px):
+            continue
+        out.append((centre, radius))
+    return sorted(out)
 
 
 def to_pixel(geom, metres_per_px: float):

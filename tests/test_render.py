@@ -82,3 +82,30 @@ def test_image_fraction_maps_the_extent_onto_the_panel():
     assert render.image_fraction(50.0, 25.0, extent, rect) == (0.5, 0.5)
     assert render.image_fraction(150.0, 25.0, extent, rect) is None
     assert render.image_fraction(float("nan"), 0.0, extent, rect) is None
+
+
+# --- the map rules of 2026-11-29 ------------------------------------------------------------------------------------
+
+def test_a_lake_mostly_of_sub_pixel_arms_is_drawn_as_its_opening():
+    # A 10 x 10 px lake keeps its shape; a comb of 0.4 px arms is mostly arms and loses them.
+    mpp = 100.0
+    lake = box(0, 0, 1000, 1000)
+    assert render.lake_opened(lake, mpp).equals(lake)
+    comb = MultiPolygon([box(i * 300, 0, i * 300 + 40, 2000) for i in range(10)])
+    assert render.lake_opened(comb, mpp) is None
+    body = box(0, 0, 400, 400).union(MultiPolygon([box(400, i * 100, 3000, i * 100 + 30) for i in range(4)]))
+    opened = render.lake_opened(body, mpp)
+    assert opened is not None and opened.area < 0.5 * body.area and opened.within(body.buffer(1))
+
+
+def test_part_rings_ring_the_groups_no_mark_covers():
+    mpp = 1000.0
+    near = [box(0, 0, 2000, 2000), box(20_000, 0, 22_000, 2000)]        # 20 px apart: one ring
+    far = [box(300_000, 300_000, 302_000, 302_000)]                    # another
+    rings = render.part_rings(near + far, mpp, 800, 600, [], DEFAULT_SPEC)
+    assert len(rings) == 2
+    assert all(r >= DEFAULT_SPEC.highlight_ring_px for _, r in rings)
+    covered = render.part_rings(near + far, mpp, 800, 600, [box(250_000, 250_000, 350_000, 350_000)], DEFAULT_SPEC)
+    assert len(covered) == 1
+    big = [box(0, 0, 100_000, 100_000)]                                  # 100 px: reads, no ring
+    assert render.part_rings(big, mpp, 800, 600, [], DEFAULT_SPEC) == []

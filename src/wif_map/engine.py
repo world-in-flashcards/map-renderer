@@ -298,10 +298,11 @@ class Card:
         g = P.project_geoms([geom], crs)[0]
         return tuple(float(v) for v in shapely.bounds(g))
 
-    def land_share(self, extent, crs, mpp: float) -> float:
+    def land_share(self, extent, crs, mpp: float, with_own: bool = False) -> float:
         """The context land's area on the canvas over the canvas's, on the store's levels, measured as on unpunched
         rows: each punched lake's area inside its row is added back (clipped to the canvas by the lake's own share
-        inside it)."""
+        inside it). ``with_own`` (`render.FRAME_GROWTH_ALGORITHM_VERSION`, a listed subdivision card on its country's
+        frame) measures the card's own region with its siblings."""
         if LAND_SHARE_OBSERVER is not None:
             LAND_SHARE_OBSERVER(extent, crs)
         view = P.View("main", crs, tuple(extent), mpp)
@@ -310,7 +311,10 @@ class Card:
         layers = [("world", self._world_measure(view), world.countries)]
         if not self.is_country:
             layers.append(("gap", self._measure(self.pc.gap, view), self.pc.gap))
-            layers.append(("siblings", self._sibling_measure(view), self.pc.siblings))
+            layers.append(("siblings", self._sibling_measure(view, True) if with_own else self._sibling_measure(view),
+                           self.pc.siblings))
+            if with_own and self.card["own_row"][0] != "siblings":
+                layers.append(("own", (self.target_polys(view), np.zeros(0, dtype=np.int64)), None))
         lake_frac = P.lake_fractions(world, view)
         floor = P.punch_floor(lv)
         cut = self.pc.world_cut
@@ -340,19 +344,24 @@ class Card:
         polys, rows, _ = self.world_polys(view, pad_px=0.0)
         return polys, rows
 
-    def _sibling_measure(self, view):
+    def _sibling_measure(self, view, with_own: bool = False):
+        if with_own and self.pc.siblings is not None and not self.is_country \
+                and self.card["own_row"][0] == "siblings":
+            return self._layer_polys(self.pc.siblings, view, None, pad_px=0.0)
         return self.sibling_polys(view, pad_px=0.0)
 
-    def _grow(self, extent, crs, width_px):
+    def _grow(self, extent, crs, width_px, with_own: bool = False):
         """The canvas grown by `context_growth_factor` until `land_share` reaches `context_target_land_share`, at most
-        `context_max_growth_steps` times and to `context_max_extent_km`."""
+        `context_max_growth_steps` times and to `context_max_extent_km`. ``with_own``: `land_share`'s."""
         spec = self.spec
+        # ``with_own`` passed only where set: every other card measures exactly as before.
+        own = (True,) if with_own else ()
         if spec.context_target_land_share <= 0:
-            return extent, self.land_share(extent, crs, (extent[2] - extent[0]) / width_px)
+            return extent, self.land_share(extent, crs, (extent[2] - extent[0]) / width_px, *own)
         cap_m = max(spec.context_max_extent_km * 1000.0, extent[2] - extent[0])
         current, share = extent, 0.0
         for _ in range(spec.context_max_growth_steps):
-            share = self.land_share(current, crs, (current[2] - current[0]) / width_px)
+            share = self.land_share(current, crs, (current[2] - current[0]) / width_px, *own)
             if share >= spec.context_target_land_share:
                 break
             if current[2] - current[0] >= cap_m:
@@ -361,7 +370,7 @@ class Card:
         width = current[2] - current[0]
         if width > cap_m:
             current = render._scale_extent(current, cap_m / width)
-            share = self.land_share(current, crs, (current[2] - current[0]) / width_px)
+            share = self.land_share(current, crs, (current[2] - current[0]) / width_px, *own)
         return current, share
 
     def own_zone(self):
@@ -406,7 +415,9 @@ class Card:
                     factor = (padded[2] - padded[0]) / (extent[2] - extent[0])
                     extent = render._scale_extent(extent, min(max(factor, 1.0), 1.0 + spec.eez_frame_slack))
                 extent = render.widen_to_minimum(extent, min_canvas_km)
-                extent, share = self._grow(extent, crs, width_px)
+                # A listed card on its country's frame grows on its own region too (`FRAME_GROWTH_ALGORITHM_VERSION`).
+                grow_own = bool(c.get("frame_growth")) and frame_geometry is not None and not detached
+                extent, share = self._grow(extent, crs, width_px, grow_own)
                 return crs, fb, extent, width_px, height_px, share
 
             crs, fb, extent, width_px, height_px, share = place(frame)
@@ -780,6 +791,11 @@ class Card:
                 s = shapely.simplify(g, tol, preserve_topology=True)
                 p = shapely.make_valid(P.project_geoms([s], view.crs)[0])
                 p = render.to_pixel(P.areal(p), view.mpp)
+                if self.card.get("lake_open"):
+                    # Its sub-pixel arms dropped where they are most of it (`LAKE_OPEN_ALGORITHM_VERSION`).
+                    p = render.lake_opened(p, view.mpp)
+                    if p is None:
+                        continue
                 p = P.areal(shapely.clip_by_rect(shapely.make_valid(p), *view.padded()))
                 if not p.is_empty:
                     out.append(p)
@@ -1377,6 +1393,10 @@ class Card:
                 with_marker = False
             if with_marker and plan["visible"].centre is not None and not base:
                 render._draw_marker_ring(ax, plan["visible"].centre, plan["marker_radius"], mpp, spec)
+            if self.card.get("part_rings") and not base:
+                # The parts the frame or ring leaves out, ringed (`PART_RINGS_ALGORITHM_VERSION`).
+                for centre, radius in self.part_rings(plan, bool(detail_framed), with_marker):
+                    render._draw_marker_ring(ax, centre, radius, mpp, spec)
             if plan["with_detail"] and not base:
                 self.draw_detail(fig, plan, tuple(layout["detail"]))
             if overview is not None:
@@ -1415,6 +1435,26 @@ class Card:
         subject, main = plan["detail_subject"], plan["main"]
         detail = (plan["canvases"].get("detail") or {}).get("mpp")
         return render.frame_outline(subject[2], subject[1], main.crs), detail
+
+    def part_rings(self, plan: dict, framed: bool, ringed: bool) -> list:
+        """`render.part_rings` on the card's main map: its land's parts on the canvas, with the drawn frame
+        (``framed``) and ring (``ringed``) as the marks."""
+        from shapely.geometry import Point, Polygon
+
+        main = plan["main"]
+        target = self.target_full(main.crs)
+        if target is None or target.is_empty:
+            return []
+        land = P.areal(shapely.make_valid(shapely.clip_by_rect(shapely.make_valid(target), *main.extent)))
+        parts = [p for p in shapely.get_parts(land) if not p.is_empty]
+        marks = []
+        if framed:
+            outline, _ = self._main_frame(plan)
+            if outline is not None:
+                marks.append(outline if outline.geom_type in ("Polygon", "MultiPolygon") else Polygon(outline.coords))
+        if ringed and plan["visible"].centre is not None and plan["marker_radius"] is not None:
+            marks.append(Point(plan["visible"].centre).buffer(plan["marker_radius"] * main.mpp))
+        return render.part_rings(parts, main.mpp, plan["width_px"], plan["height_px"], marks, self.spec)
 
     def frame_wanted(self, plan: dict) -> bool:
         """Whether the main map may draw the detail frame: always, but on a ``frame_ring`` card, only
